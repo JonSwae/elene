@@ -1,212 +1,238 @@
-// newsService.js — AI-powered news engine using Anthropic API + web_search
-// Fetches REAL news from Reuters, Yahoo Finance, Bloomberg, CoinDesk, CoinGecko
-// CORS-free because it goes through the Anthropic API, not direct browser RSS calls
+// newsService.js — Real RSS news via rss2json + allorigins fallback
+// rss2json.com is CORS-enabled, free, no auth needed — works from any browser.
+// Fetches: Reuters, Yahoo Finance, Bloomberg, CoinDesk, CoinGecko, Seeking Alpha
 
-const ANTHROPIC_API = "https://api.anthropic.com/v1/messages";
+const RSS2JSON  = "https://api.rss2json.com/v1/api.json";
+const ALLORIGINS = "https://api.allorigins.win/get?url=";
 
-export const ASSET_KEYWORDS = {
-  BTC: ["bitcoin","btc","satoshi","crypto"],
-  ETH: ["ethereum","eth","ether","vitalik","erc-20","defi"],
-  SOL: ["solana","sol"],
-  BNB: ["binance","bnb","bsc"],
-  XRP: ["xrp","ripple"],
-  ADA: ["cardano","ada"],
-  DOGE: ["dogecoin","doge","meme coin"],
-  AVAX: ["avalanche","avax"],
-  DOT: ["polkadot","dot"],
-  LINK: ["chainlink","link oracle"],
-  UNI: ["uniswap","uni"],
-  LTC: ["litecoin","ltc"],
-  NEAR: ["near protocol","near"],
-  APT: ["aptos","apt"],
-  ARB: ["arbitrum","arb"],
-  TON: ["toncoin","ton","telegram coin"],
-  SUI: ["sui network","sui"],
-  ICP: ["internet computer","icp","dfinity"],
-  INJ: ["injective","inj"],
-  OP: ["optimism"," op token"],
-  ATOM: ["cosmos","atom"],
-  RENDER: ["render network","rndr","render token"],
-  FET: ["fetch.ai","fet"],
-  WLD: ["worldcoin","wld"],
-  SEI: ["sei network","sei"],
-  NVDA: ["nvidia","nvda","jensen huang","h100","blackwell","gpu chip"],
-  AAPL: ["apple inc","aapl","iphone","tim cook","apple stock"],
-  MSFT: ["microsoft","msft","azure","satya nadella","copilot ai"],
-  TSLA: ["tesla","tsla","elon musk","electric vehicle","ev market"],
-  META: ["meta platforms","facebook","instagram","zuckerberg","metaverse"],
-  AMZN: ["amazon","amzn","aws cloud","andy jassy"],
-  GOOGL: ["alphabet","google","googl","sundar pichai","gemini ai"],
-  AMD: ["amd","advanced micro devices","lisa su","ryzen"],
-  PLTR: ["palantir","pltr","peter thiel","karp"],
-  SMCI: ["super micro","smci","supermicro"],
-  MSTR: ["microstrategy","mstr","michael saylor"],
-  COIN: ["coinbase","coin stock","brian armstrong"],
-  SOFI: ["sofi technologies","sofi bank"],
-  SHOP: ["shopify","shop stock"],
-  RKLB: ["rocket lab","rklb"],
-  IONQ: ["ionq","quantum computing","ion trap"],
-  CRWD: ["crowdstrike","crwd","cybersecurity"],
-  SNOW: ["snowflake inc","snow stock","data cloud"],
-  TSM: ["tsmc","taiwan semiconductor","tsm stock"],
-  ARM: ["arm holdings","softbank arm","arm chips"],
-  HOOD: ["robinhood","hood stock"],
-  CELH: ["celsius holdings","celh"],
-  APP: ["applovin","app stock","mobile advertising ai"],
-  HIMS: ["hims hers","hims stock","telehealth"],
-  AFRM: ["affirm","afrm","buy now pay later"],
-};
+// ─── RSS FEED SOURCES ─────────────────────────────────────────────────────────
+const FEEDS = [
+  {
+    source: "Reuters",
+    icon: "🔴", color: "#ff6b35",
+    urls: [
+      "https://feeds.reuters.com/reuters/businessNews",
+      "https://feeds.reuters.com/reuters/technologyNews",
+    ],
+  },
+  {
+    source: "Yahoo Finance",
+    icon: "🟣", color: "#a855f7",
+    urls: [
+      "https://finance.yahoo.com/news/rssindex",
+      "https://finance.yahoo.com/rss/topfinstories",
+    ],
+  },
+  {
+    source: "Bloomberg",
+    icon: "⚫", color: "#c8c8c8",
+    urls: [
+      "https://feeds.bloomberg.com/markets/news.rss",
+      "https://feeds.bloomberg.com/technology/news.rss",
+    ],
+  },
+  {
+    source: "CoinDesk",
+    icon: "🟡", color: "#ffa726",
+    urls: [
+      "https://www.coindesk.com/arc/outboundfeeds/rss/",
+    ],
+  },
+  {
+    source: "CoinGecko",
+    icon: "🟢", color: "#00e5a0",
+    urls: [
+      "https://blog.coingecko.com/rss/",
+    ],
+  },
+  {
+    source: "Seeking Alpha",
+    icon: "🔵", color: "#0099ff",
+    urls: [
+      "https://seekingalpha.com/market_currents.xml",
+      "https://seekingalpha.com/feed.xml",
+    ],
+  },
+];
 
-const POSITIVE_WORDS = ["surge","rally","bull","gain","soar","jump","record","high","growth","beat","strong","bullish","partnership","launch","approval","profit","upgrade","buy","accumulate","breakout","momentum","rise","outperform","boom","milestone","adoption","institutional","breakthrough","all-time"];
-const NEGATIVE_WORDS = ["crash","drop","fall","decline","bear","loss","sell","plunge","regulation","ban","hack","exploit","risk","warning","downgrade","fraud","lawsuit","fine","investigation","collapse","fear","concern","short","overvalued","bubble","dump","bearish","underperform","restrict","sue","penalty"];
+// ─── FETCH HELPERS ────────────────────────────────────────────────────────────
 
-export function scoreSentiment(text) {
-  const lower = (text || "").toLowerCase();
-  let score = 0;
-  POSITIVE_WORDS.forEach(w => { if (lower.includes(w)) score += 1; });
-  NEGATIVE_WORDS.forEach(w => { if (lower.includes(w)) score -= 1; });
-  if (score > 0) return { label: "Positive", color: "#00e5a0", bg: "rgba(0,229,160,.14)", score };
-  if (score < 0) return { label: "Negative", color: "#ff4560", bg: "rgba(255,69,96,.14)", score };
-  return { label: "Neutral", color: "#7a8399", bg: "rgba(122,131,153,.12)", score };
-}
-
-export function matchAssetsToNews(text) {
-  const lower = (text || "").toLowerCase();
-  const matched = [];
-  for (const [symbol, keywords] of Object.entries(ASSET_KEYWORDS)) {
-    if (keywords.some(kw => lower.includes(kw.toLowerCase()))) {
-      matched.push(symbol);
-    }
+// Strategy 1: rss2json.com — converts RSS to JSON with CORS headers
+async function fetchViaRss2Json(rssUrl, count = 15) {
+  const url = `${RSS2JSON}?rss_url=${encodeURIComponent(rssUrl)}&count=${count}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  if (!res.ok) throw new Error("rss2json failed");
+  const data = await res.json();
+  if (data.status !== "ok" && data.status !== "feed not found") {
+    throw new Error(`rss2json status: ${data.status}`);
   }
-  return [...new Set(matched)];
+  return data.items || [];
 }
 
-// Fetch news for a specific source using Anthropic web_search
-async function fetchNewsForSource(sourceName, searchQuery, icon, color) {
+// Strategy 2: allorigins proxy → parse XML ourselves
+function parseXML(xmlString) {
   try {
-    const response = await fetch(ANTHROPIC_API, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: "claude-sonnet-4-20250514",
-        max_tokens: 1500,
-        tools: [{ type: "web_search_20250305", name: "web_search" }],
-        messages: [{
-          role: "user",
-          content: `Search ${sourceName} for the latest financial and market news. Query: "${searchQuery}". 
-Return ONLY a JSON array of up to 8 articles, no markdown, no explanation. Each item must have exactly these fields:
-{"title": "headline text", "url": "article url", "summary": "1-2 sentence summary", "publishedAt": "ISO date or relative like '2h ago'"}`
-        }]
-      })
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(xmlString, "text/xml");
+    const items = doc.querySelectorAll("item, entry");
+    const results = [];
+    items.forEach((el) => {
+      const title = el.querySelector("title")?.textContent?.trim() || "";
+      const link =
+        el.querySelector("link")?.textContent?.trim() ||
+        el.querySelector("link")?.getAttribute("href") ||
+        "";
+      const description =
+        el.querySelector("description, summary, content\\:encoded")
+          ?.textContent?.replace(/<[^>]+>/g, "")
+          ?.trim() || "";
+      const pubDate =
+        el.querySelector("pubDate, published, updated")?.textContent?.trim() || "";
+      if (title) results.push({ title, link, description: description.slice(0, 300), pubDate });
     });
-
-    if (!response.ok) return [];
-    const data = await response.json();
-
-    // Extract text from response (may come after tool_use blocks)
-    const textBlock = data.content?.find(b => b.type === "text");
-    if (!textBlock?.text) return [];
-
-    // Parse JSON — strip any markdown fences
-    let raw = textBlock.text.trim();
-    raw = raw.replace(/^```json\s*/i, "").replace(/^```\s*/i, "").replace(/```\s*$/,"").trim();
-    // Find the JSON array
-    const start = raw.indexOf("[");
-    const end = raw.lastIndexOf("]");
-    if (start === -1 || end === -1) return [];
-    const parsed = JSON.parse(raw.slice(start, end + 1));
-
-    return parsed.map((item, i) => ({
-      id: `${sourceName}-${Date.now()}-${i}`,
-      title: item.title || "",
-      description: item.summary || "",
-      link: item.url || "#",
-      pubDate: item.publishedAt ? new Date(item.publishedAt) : new Date(),
-      source: sourceName,
-      icon,
-      color,
-    }));
-  } catch (err) {
-    console.warn(`[Elene] News fetch failed for ${sourceName}:`, err.message);
+    return results;
+  } catch {
     return [];
   }
 }
 
-// Fetch all 6 sources in parallel
-export async function fetchAllNews() {
-  const sources = [
-    { name: "Reuters",        query: "site:reuters.com latest stock market crypto financial news today",       icon: "🔴", color: "#ff6b35" },
-    { name: "Yahoo Finance",  query: "site:finance.yahoo.com latest market stock crypto news today",          icon: "🟣", color: "#a855f7" },
-    { name: "Bloomberg",      query: "site:bloomberg.com latest markets technology crypto stocks news today",  icon: "⚫", color: "#c0c0c0" },
-    { name: "CoinDesk",       query: "site:coindesk.com latest cryptocurrency bitcoin ethereum crypto news",   icon: "🟡", color: "#ffa726" },
-    { name: "CoinGecko",      query: "site:coingecko.com OR blog.coingecko.com latest crypto news analysis",  icon: "🟢", color: "#00e5a0" },
-    { name: "Seeking Alpha",  query: "site:seekingalpha.com latest stock market investment news analysis",     icon: "🔵", color: "#0099ff" },
-  ];
+async function fetchViaAllOrigins(rssUrl) {
+  const url = `${ALLORIGINS}${encodeURIComponent(rssUrl)}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout(9000) });
+  if (!res.ok) throw new Error("allorigins failed");
+  const json = await res.json();
+  if (!json.contents) throw new Error("allorigins empty");
+  return parseXML(json.contents);
+}
 
-  const results = await Promise.allSettled(
-    sources.map(s => fetchNewsForSource(s.name, s.query, s.icon, s.color))
+// Strategy 3: direct fetch (some feeds have CORS headers)
+async function fetchDirect(rssUrl) {
+  const res = await fetch(rssUrl, { signal: AbortSignal.timeout(6000) });
+  if (!res.ok) throw new Error("direct failed");
+  const text = await res.text();
+  return parseXML(text);
+}
+
+// Try all strategies for a single feed URL
+async function fetchOneFeed(rssUrl, source, icon, color) {
+  let rawItems = [];
+
+  // Try rss2json first (most reliable, handles CORS + XML parsing)
+  try {
+    const r2jItems = await fetchViaRss2Json(rssUrl);
+    rawItems = r2jItems.map((i) => ({
+      title:       i.title || "",
+      link:        i.link || "",
+      description: (i.description || i.content || "").replace(/<[^>]+>/g, "").slice(0, 300),
+      pubDate:     i.pubDate ? new Date(i.pubDate) : new Date(),
+    }));
+  } catch (_) {}
+
+  // Fallback: allorigins proxy
+  if (rawItems.length === 0) {
+    try {
+      const items = await fetchViaAllOrigins(rssUrl);
+      rawItems = items.map((i) => ({
+        ...i,
+        pubDate: i.pubDate ? new Date(i.pubDate) : new Date(),
+      }));
+    } catch (_) {}
+  }
+
+  // Fallback: direct fetch
+  if (rawItems.length === 0) {
+    try {
+      const items = await fetchDirect(rssUrl);
+      rawItems = items.map((i) => ({
+        ...i,
+        pubDate: i.pubDate ? new Date(i.pubDate) : new Date(),
+      }));
+    } catch (_) {}
+  }
+
+  return rawItems
+    .filter((i) => i.title && i.title.length > 10)
+    .map((i, idx) => ({
+      id:          `${source}-${Date.now()}-${idx}`,
+      title:       i.title,
+      description: i.description || "",
+      link:        i.link || "#",
+      pubDate:     i.pubDate,
+      source,
+      icon,
+      color,
+    }));
+}
+
+// ─── MAIN FETCH ───────────────────────────────────────────────────────────────
+export async function fetchAllNews() {
+  const tasks = FEEDS.flatMap(({ source, icon, color, urls }) =>
+    urls.map((url) => fetchOneFeed(url, source, icon, color))
   );
 
-  const all = results
-    .filter(r => r.status === "fulfilled")
-    .flatMap(r => r.value)
-    .filter(a => a.title && a.title.length > 10);
+  const settled = await Promise.allSettled(tasks);
+  const all = settled
+    .filter((r) => r.status === "fulfilled")
+    .flatMap((r) => r.value);
 
-  // Deduplicate
+  // Deduplicate by title
   const seen = new Set();
-  const deduped = all.filter(item => {
-    const key = item.title.toLowerCase().slice(0, 60);
+  const unique = all.filter((a) => {
+    const key = a.title.toLowerCase().slice(0, 60);
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
   });
 
-  return deduped.sort((a, b) => new Date(b.pubDate) - new Date(a.pubDate));
+  return unique.sort((a, b) => new Date(b.pubDate) - new Date(a.pubDate));
 }
 
-// Run news-driven analysis — returns per-symbol score/headlines
-export function runNewsAnalysis(articles, symbols) {
-  const result = {};
-  symbols.forEach(sym => { result[sym] = { score: 0, count: 0, headlines: [] }; });
-
-  articles.forEach(article => {
-    const text = `${article.title} ${article.description}`;
-    const matched = matchAssetsToNews(text);
-    const sent = scoreSentiment(text);
-
-    matched.forEach(sym => {
-      if (!result[sym]) result[sym] = { score: 0, count: 0, headlines: [] };
-      result[sym].score += sent.score;
-      result[sym].count += 1;
-      if (result[sym].headlines.length < 6) {
-        result[sym].headlines.push({ ...article, sentiment: sent });
-      }
-    });
-  });
-
-  return result;
-}
-
-// Additional keywords for expanded asset list
-Object.assign(ASSET_KEYWORDS, {
-  STX:["stacks","stx","bitcoin layer 2"],
-  MATIC:["polygon","matic","layer 2"],
-  SAND:["sandbox","sand metaverse"],
+// ─── ASSET KEYWORD MATCHING ───────────────────────────────────────────────────
+export const ASSET_KEYWORDS = {
+  // Crypto
+  BTC:["bitcoin","btc","satoshi"],
+  ETH:["ethereum","eth","ether","vitalik","erc-20","defi protocol"],
+  SOL:["solana","sol token"],
+  BNB:["binance","bnb","bsc"],
+  XRP:["xrp","ripple"],
+  ADA:["cardano","ada"],
+  DOGE:["dogecoin","doge"],
+  AVAX:["avalanche","avax"],
+  DOT:["polkadot","dot"],
+  LINK:["chainlink","link oracle"],
+  UNI:["uniswap","uni"],
+  LTC:["litecoin","ltc"],
+  NEAR:["near protocol","near"],
+  APT:["aptos","apt"],
+  ARB:["arbitrum","arb"],
+  TON:["toncoin","ton"],
+  SUI:["sui network","sui"],
+  ICP:["internet computer","icp","dfinity"],
+  INJ:["injective","inj"],
+  OP:["optimism","op token"],
+  ATOM:["cosmos","atom"],
+  RENDER:["render network","rndr"],
+  FET:["fetch.ai","fet"],
+  WLD:["worldcoin","wld"],
+  SEI:["sei network","sei"],
+  STX:["stacks","stx"],
+  MATIC:["polygon","matic"],
+  SAND:["sandbox","sand"],
   MANA:["decentraland","mana"],
   AXS:["axie infinity","axs"],
-  THETA:["theta network","theta token"],
+  THETA:["theta network","theta"],
   VET:["vechain","vet"],
   ALGO:["algorand","algo"],
-  HBAR:["hedera","hbar","hashgraph"],
-  XLM:["stellar","xlm","lumens"],
+  HBAR:["hedera","hbar"],
+  XLM:["stellar","xlm"],
   EGLD:["multiversx","egld","elrond"],
   FTM:["fantom","ftm"],
-  ONE:["harmony","one crypto"],
+  ONE:["harmony one","one crypto"],
   ZIL:["zilliqa","zil"],
   ENJ:["enjin","enj"],
-  CHZ:["chiliz","chz","socios"],
+  CHZ:["chiliz","chz"],
   BAT:["basic attention token","bat","brave browser"],
-  CRV:["curve dao","crv","curve finance"],
+  CRV:["curve dao","crv"],
   AAVE:["aave","defi lending"],
   COMP:["compound finance","comp"],
   SNX:["synthetix","snx"],
@@ -216,123 +242,199 @@ Object.assign(ASSET_KEYWORDS, {
   "1INCH":["1inch","dex aggregator"],
   LDO:["lido dao","ldo","liquid staking"],
   RPL:["rocket pool","rpl"],
-  GRT:["the graph","grt","indexing"],
+  GRT:["the graph","grt"],
   OCEAN:["ocean protocol","ocean"],
   NMR:["numeraire","nmr"],
   BAND:["band protocol","band"],
-  API3:["api3","decentralized api"],
+  API3:["api3"],
   QNT:["quant network","qnt"],
   ROSE:["oasis network","rose"],
-  KAVA:["kava","defi cosmos"],
-  CELO:["celo","mobile defi"],
+  KAVA:["kava"],
+  CELO:["celo"],
   SKL:["skale","skl"],
   STG:["stargate finance","stg"],
   BLUR:["blur nft","blur marketplace"],
-  IMX:["immutable x","imx","nft gaming"],
-  DYDX:["dydx","perp dex"],
-  GMX:["gmx","perp trading"],
-  PENDLE:["pendle","yield trading"],
-  JTO:["jito","solana mev"],
-  PYTH:["pyth network","oracle"],
-  JUP:["jupiter exchange","jup solana"],
+  IMX:["immutable x","imx"],
+  DYDX:["dydx"],
+  GMX:["gmx"],
+  PENDLE:["pendle"],
+  JTO:["jito","jto"],
+  PYTH:["pyth network","pyth"],
+  JUP:["jupiter exchange","jup"],
   WIF:["dogwifhat","wif"],
-  BONK:["bonk","solana meme"],
-  PEPE:["pepe coin","pepe meme"],
-  FLOKI:["floki","elon dog"],
-  TURBO:["turbo coin","turbo meme"],
+  BONK:["bonk"],
+  PEPE:["pepe coin","pepe"],
+  FLOKI:["floki"],
+  TURBO:["turbo coin"],
   BOME:["book of meme","bome"],
   MEW:["cat in a dogs world","mew"],
   NOT:["notcoin","not"],
   ZK:["zksync","zk rollup"],
   STRK:["starknet","strk"],
   EIGEN:["eigenlayer","eigen","restaking"],
-  ETHFI:["ether.fi","ethfi","liquid restaking"],
+  ETHFI:["ether.fi","ethfi"],
   REZ:["renzo","rez"],
   BB:["bouncebit","bb"],
   TRX:["tron","trx","justin sun"],
-  XMR:["monero","xmr","privacy coin"],
-  FIL:["filecoin","fil","storage"],
+  XMR:["monero","xmr"],
+  FIL:["filecoin","fil"],
   KAS:["kaspa","kas"],
-  TIA:["celestia","tia","modular blockchain"],
+  TIA:["celestia","tia"],
   MNT:["mantle","mnt"],
-  W:["wormhole","cross-chain bridge"],
+  W:["wormhole bridge","wormhole"],
   BRETT:["brett","base meme"],
-  IO:["io.net","decentralized gpu"],
+  IO:["io.net","ion gpu"],
   ZETA:["zetachain","zeta"],
-  OMNI:["omni network","omni"],
-  SAGA:["saga blockchain","saga"],
-  PORTAL:["portal gaming","portal"],
-  // Metals & Commodities
-  GLD:["gold etf","gold price","gld","precious metals","gold rally"],
-  IAU:["ishares gold","iau","gold trust"],
-  GDX:["gold miners","gdx","mining stocks"],
-  GDXJ:["junior gold miners","gdxj"],
-  SLV:["silver etf","slv","silver price"],
-  SIVR:["silver trust","sivr"],
-  PPLT:["platinum etf","pplt","platinum price"],
-  PALL:["palladium etf","pall","palladium"],
-  CPER:["copper etf","cper","copper price"],
-  DBB:["base metals","dbb"],
-  DBA:["agriculture etf","dba","farm commodities"],
-  DBC:["commodity etf","dbc"],
-  USO:["oil etf","uso","crude oil","wti"],
-  UNG:["natural gas etf","ung","natural gas price"],
-  WEAT:["wheat etf","weat","wheat price"],
-  CORN:["corn etf","corn price","corn futures"],
-  SOYB:["soybean etf","soyb","soybean"],
-  JJC:["copper futures","jjc"],
-  JJN:["nickel etf","jjn","nickel price"],
-  BAL:["cotton etf","bal","cotton price"],
-  // Extra stocks
+  // Stocks
+  NVDA:["nvidia","nvda","jensen huang","h100","blackwell","gpu chip","ai chip"],
+  AAPL:["apple inc","aapl","iphone","tim cook","apple stock","mac"],
+  MSFT:["microsoft","msft","azure","satya nadella","copilot","windows"],
+  TSLA:["tesla","tsla","elon musk","electric vehicle","ev maker"],
+  META:["meta platforms","facebook","instagram","zuckerberg","metaverse","threads"],
+  AMZN:["amazon","amzn","aws","andy jassy","prime"],
+  GOOGL:["alphabet","google","googl","sundar pichai","gemini ai","youtube"],
+  AMD:["amd","advanced micro devices","lisa su","ryzen","epyc"],
+  PLTR:["palantir","pltr","karp"],
+  SMCI:["super micro","smci","supermicro"],
+  MSTR:["microstrategy","mstr","michael saylor","bitcoin treasury"],
+  COIN:["coinbase","coinbase stock","brian armstrong"],
+  SOFI:["sofi technologies","sofi bank"],
+  SHOP:["shopify","shop stock"],
+  RKLB:["rocket lab","rklb"],
+  IONQ:["ionq","quantum computing","ion trap"],
+  CRWD:["crowdstrike","crwd","cybersecurity"],
+  SNOW:["snowflake inc","snow stock","data cloud"],
+  TSM:["tsmc","taiwan semiconductor","tsm"],
+  ARM:["arm holdings","arm chips","softbank arm"],
+  HOOD:["robinhood","hood stock"],
+  CELH:["celsius holdings","celh"],
+  APP:["applovin","app stock","mobile advertising"],
+  HIMS:["hims hers","hims stock"],
+  AFRM:["affirm","afrm","bnpl"],
   INTC:["intel","intc","intel foundry"],
   QCOM:["qualcomm","qcom","snapdragon"],
   AVGO:["broadcom","avgo"],
-  MU:["micron","mu","memory chips","dram"],
-  ASML:["asml","euv lithography"],
+  MU:["micron","mu stock","memory chips","dram"],
+  ASML:["asml","euv lithography","chip equipment"],
   ORCL:["oracle","orcl","cloud database"],
   CRM:["salesforce","crm","marc benioff"],
   NOW:["servicenow","snow"],
-  PANW:["palo alto","panw"],
+  PANW:["palo alto networks","panw"],
   ZS:["zscaler","zs"],
   NET:["cloudflare","net"],
   DDOG:["datadog","ddog"],
   MDB:["mongodb","mdb"],
   GTLB:["gitlab","gtlb"],
   PATH:["uipath","path"],
+  AI:["c3.ai","c3 ai","enterprise ai"],
   BBAI:["bigbear ai","bbai"],
   SOUN:["soundhound","soun","voice ai"],
   RXRX:["recursion pharma","rxrx"],
   MARA:["marathon digital","mara","bitcoin mining"],
-  RIOT:["riot platforms","riot","mining"],
+  RIOT:["riot platforms","riot"],
   HUT:["hut 8","hut mining"],
   CLSK:["cleanspark","clsk"],
   IREN:["iris energy","iren"],
   CORZ:["core scientific","corz"],
   IBIT:["ishares bitcoin","ibit","bitcoin etf"],
-  BABA:["alibaba","baba","jack ma","china tech"],
-  NIO:["nio ev","nio inc","chinese ev"],
+  BABA:["alibaba","baba","china tech"],
+  NIO:["nio ev","nio inc"],
   XPEV:["xpeng","xpev"],
   LI:["li auto","li motor"],
   RIVN:["rivian","rivn"],
   LCID:["lucid motors","lcid"],
-  F:["ford motor","ford ev","ford f"],
-  GM:["general motors","gm","ultium"],
+  F:["ford motor","ford ev","ford stock"],
+  GM:["general motors","gm stock"],
   NFLX:["netflix","nflx","streaming"],
   DIS:["disney","dis","disney+","espn"],
-  SPOT:["spotify","spot"],
+  SPOT:["spotify","spot stock"],
   UBER:["uber","rideshare"],
-  LYFT:["lyft","ride sharing"],
+  LYFT:["lyft"],
   ABNB:["airbnb","abnb"],
-  DASH:["doordash","dash","food delivery"],
-  SQ:["block inc","square","sq crypto","jack dorsey"],
+  DASH:["doordash","dash"],
+  SQ:["block inc","square","jack dorsey"],
   PYPL:["paypal","pypl"],
-  V:["visa","visa card"],
-  MA:["mastercard","ma"],
+  V:["visa","visa card","visa stock"],
+  MA:["mastercard","ma stock"],
   JPM:["jpmorgan","jpm","jamie dimon"],
-  GS:["goldman sachs","gs"],
-  MS:["morgan stanley","ms"],
+  GS:["goldman sachs","gs stock"],
+  MS:["morgan stanley","ms stock"],
   BRKB:["berkshire hathaway","buffett","warren buffett"],
-  LLY:["eli lilly","lly","ozempic","glp-1"],
-  MRNA:["moderna","mrna","mrna vaccine"],
+  LLY:["eli lilly","lly","ozempic","glp-1","weight loss drug"],
+  MRNA:["moderna","mrna"],
   PFE:["pfizer","pfe"],
-});
+  // Metals & Commodities
+  GLD:["gold etf","gld","gold price","gold rally","precious metals"],
+  IAU:["ishares gold","iau","gold trust"],
+  GDX:["gold miners","gdx","mining stocks","gold miner"],
+  GDXJ:["junior gold miners","gdxj"],
+  SLV:["silver etf","slv","silver price"],
+  SIVR:["silver trust","sivr"],
+  PPLT:["platinum etf","pplt","platinum price"],
+  PALL:["palladium etf","pall","palladium price"],
+  CPER:["copper etf","cper","copper price","copper demand"],
+  DBB:["base metals","dbb"],
+  DBA:["agriculture etf","dba","agricultural commodities"],
+  DBC:["commodity etf","dbc","commodities"],
+  USO:["oil etf","uso","crude oil price","wti oil","brent crude"],
+  UNG:["natural gas etf","ung","natural gas price"],
+  WEAT:["wheat etf","weat","wheat price","wheat futures"],
+  CORN:["corn etf","corn price","corn futures"],
+  SOYB:["soybean etf","soyb","soybean price"],
+  JJC:["copper futures","jjc"],
+  JJN:["nickel etf","jjn","nickel price"],
+  BAL:["cotton etf","bal","cotton price"],
+};
+
+// ─── SENTIMENT ANALYSIS ───────────────────────────────────────────────────────
+const POS = ["surge","rally","bull","gain","soar","jump","record","high","growth",
+  "beat","strong","bullish","partnership","launch","approval","profit","upgrade",
+  "buy","accumulate","breakout","momentum","rise","outperform","boom","milestone",
+  "adoption","institutional","breakthrough","all-time high","positive","recovery",
+  "rebound","expansion","optimistic","earnings beat","upside","opportunity"];
+
+const NEG = ["crash","drop","fall","decline","bear","loss","sell","plunge","regulation",
+  "ban","hack","exploit","risk","warning","downgrade","fraud","lawsuit","fine",
+  "investigation","collapse","fear","concern","short","overvalued","bubble","dump",
+  "bearish","underperform","restrict","sue","penalty","bankruptcy","default",
+  "recession","inflation","rate hike","selloff","panic","correction","miss","weak"];
+
+export function scoreSentiment(text) {
+  const lower = (text || "").toLowerCase();
+  let score = 0;
+  POS.forEach((w) => { if (lower.includes(w)) score += 1; });
+  NEG.forEach((w) => { if (lower.includes(w)) score -= 1; });
+  if (score > 0) return { label: "Positive", color: "#00e5a0", bg: "rgba(0,229,160,.14)", score };
+  if (score < 0) return { label: "Negative", color: "#ff4560", bg: "rgba(255,69,96,.14)", score };
+  return { label: "Neutral", color: "#7a8399", bg: "rgba(122,131,153,.12)", score };
+}
+
+export function matchAssetsToNews(text) {
+  const lower = (text || "").toLowerCase();
+  const matched = [];
+  for (const [sym, keywords] of Object.entries(ASSET_KEYWORDS)) {
+    if (keywords.some((kw) => lower.includes(kw.toLowerCase()))) {
+      matched.push(sym);
+    }
+  }
+  return [...new Set(matched)];
+}
+
+export function runNewsAnalysis(articles, symbols) {
+  const result = {};
+  symbols.forEach((s) => { result[s] = { score: 0, count: 0, headlines: [] }; });
+  articles.forEach((article) => {
+    const text = `${article.title} ${article.description}`;
+    const matched = matchAssetsToNews(text);
+    const sent = scoreSentiment(text);
+    matched.forEach((sym) => {
+      if (!result[sym]) result[sym] = { score: 0, count: 0, headlines: [] };
+      result[sym].score += sent.score;
+      result[sym].count += 1;
+      if (result[sym].headlines.length < 6) {
+        result[sym].headlines.push({ ...article, sentiment: sent });
+      }
+    });
+  });
+  return result;
+}
